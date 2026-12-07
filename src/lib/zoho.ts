@@ -104,7 +104,7 @@ type ZohoExecuteResponse = {
 };
 
 /**
- * POST lead data to Zoho CRM function `twl_campaign` via REST API execute.
+ * POST lead data to the Zoho CRM function execute URL.
  * @see https://www.zoho.com/crm/developer/docs/functions/serverless-functions.html
  */
 export async function submitLeadToZoho(data: LeadFormData): Promise<{

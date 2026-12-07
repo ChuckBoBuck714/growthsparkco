@@ -401,8 +401,11 @@ describe("lead source", () => {
   });
 });
 
+const THANK_YOU =
+  "Thank you. Your request has been received. A funding specialist may contact you during business hours to review your information.";
+
 describe("Zoho and email independence", () => {
-  it("still emails when Zoho fails", async () => {
+  it("returns success when Zoho fails and the notification email is sent", async () => {
     let emailed = false;
     const errors = captureConsole("error");
     try {
@@ -414,10 +417,15 @@ describe("Zoho and email independence", () => {
         },
       });
       assert.equal(emailed, true);
-      assert.equal(result.httpStatus, 502);
+      assert.equal(result.httpStatus, 200);
       assert.equal(result.zohoOk, false);
       assert.equal(result.emailOk, true);
-      assert.equal(result.body.success, false);
+      assert.equal(result.emailSkipped, false);
+      assert.equal(result.body.success, true);
+      assert.equal(result.body.message, THANK_YOU);
+      assert.match(JSON.stringify(errors.calls), /Zoho submission failed/);
+      assert.match(JSON.stringify(errors.calls), /crm down/);
+      assert.match(JSON.stringify(errors.calls), /notification email was sent/);
     } finally {
       errors.restore();
     }
@@ -459,10 +467,67 @@ describe("Zoho and email independence", () => {
         },
       });
       assert.equal(emailed, true);
-      assert.equal(result.httpStatus, 502);
+      assert.equal(result.httpStatus, 200);
+      assert.equal(result.body.success, true);
+      assert.equal(result.body.message, THANK_YOU);
+      assert.equal(result.zohoOk, false);
+      assert.equal(result.emailOk, true);
+      const logged = errors.calls.map((call) => call.map((arg) => String(arg)).join(" ")).join("\n");
+      assert.match(logged, /Zoho submission threw/);
+      assert.match(logged, /zoho exploded/);
     } finally {
       errors.restore();
     }
+  });
+
+  it("returns an error when Zoho and the email both fail", async () => {
+    const errors = captureConsole("error");
+    try {
+      const result = await deliverSubmittedLead(sampleLead(), context, {
+        submitToZoho: async () => ({ ok: false, error: "crm down" }),
+        notify: async () => ({ ok: false, error: "mail down" }),
+      });
+      assert.equal(result.httpStatus, 502);
+      assert.equal(result.body.success, false);
+      assert.equal(result.zohoOk, false);
+      assert.equal(result.emailOk, false);
+      assert.equal(result.emailSkipped, false);
+      assert.match(result.body.errors?.form ?? "", /could not submit your request right now/i);
+      assert.match(JSON.stringify(errors.calls), /Zoho submission failed/);
+      assert.match(JSON.stringify(errors.calls), /crm down/);
+    } finally {
+      errors.restore();
+    }
+  });
+
+  it("returns an error when Zoho fails and the email is skipped", async () => {
+    const errors = captureConsole("error");
+    try {
+      const result = await deliverSubmittedLead(sampleLead(), context, {
+        submitToZoho: async () => ({ ok: false, error: "CRM integration is not configured." }),
+        notify: async () => ({ ok: true, skipped: true }),
+      });
+      assert.equal(result.httpStatus, 502);
+      assert.equal(result.body.success, false);
+      assert.equal(result.zohoOk, false);
+      assert.equal(result.emailOk, true);
+      assert.equal(result.emailSkipped, true);
+      assert.match(JSON.stringify(errors.calls), /ZOHO|CRM integration is not configured/);
+    } finally {
+      errors.restore();
+    }
+  });
+
+  it("accepts the lead when Zoho succeeds and the email is skipped", async () => {
+    const result = await deliverSubmittedLead(sampleLead(), context, {
+      submitToZoho: async () => ({ ok: true }),
+      notify: async () => ({ ok: true, skipped: true }),
+    });
+    assert.equal(result.httpStatus, 200);
+    assert.equal(result.body.success, true);
+    assert.equal(result.zohoOk, true);
+    assert.equal(result.emailOk, true);
+    assert.equal(result.emailSkipped, true);
   });
 
   it("does not wait for Zoho before starting the email", async () => {
@@ -588,10 +653,15 @@ describe("POST /api/lead", () => {
         const errors = captureConsole("error");
         try {
           const failedZoho = await POST(request());
-          assert.equal(failedZoho.status, 502);
+          assert.equal(failedZoho.status, 200);
+          const failedBody = (await failedZoho.json()) as { success: boolean; message?: string };
+          assert.equal(failedBody.success, true);
+          assert.equal(failedBody.message, THANK_YOU);
           assert.equal(emails.length, 2);
           assert.ok(String(emails[1].text).includes("OnDeck"));
           assert.ok(String(emails[1].html).includes("ava@northwind.example"));
+          assert.match(JSON.stringify(errors.calls), /Zoho submission failed/);
+          assert.match(JSON.stringify(errors.calls), /Execute failed/);
         } finally {
           errors.restore();
         }
@@ -635,6 +705,82 @@ describe("POST /api/lead", () => {
           assert.ok(errors.calls.length > 0);
         } finally {
           errors.restore();
+        }
+      },
+    );
+  });
+
+  it("returns success when the Zoho URL is unset and the notification email sends", async () => {
+    await withEnv(
+      {
+        RESEND_API_KEY: "re_test_key",
+        ZOHO_CRM_FUNCTION_EXECUTE_URL: undefined,
+      },
+      async () => {
+        const errors = captureConsole("error");
+        globalThis.fetch = async (input) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+          if (url === "https://api.resend.com/emails") {
+            return new Response(JSON.stringify({ id: "email_123" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          throw new Error(`Unexpected fetch ${url}`);
+        };
+
+        try {
+          const response = await POST(
+            new Request("https://www.growthsparkco.com/api/lead", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(sampleLead()),
+            }),
+          );
+          assert.equal(response.status, 200);
+          const body = (await response.json()) as { success: boolean; message?: string };
+          assert.equal(body.success, true);
+          assert.equal(body.message, THANK_YOU);
+          const logged = JSON.stringify(errors.calls);
+          assert.match(logged, /Missing ZOHO_CRM_FUNCTION_EXECUTE_URL/);
+          assert.match(logged, /Zoho submission failed/);
+          assert.match(logged, /notification email was sent/);
+        } finally {
+          errors.restore();
+        }
+      },
+    );
+  });
+
+  it("returns an error when Zoho and the email both fail to capture the lead", async () => {
+    await withEnv(
+      {
+        RESEND_API_KEY: undefined,
+        ZOHO_CRM_FUNCTION_EXECUTE_URL: undefined,
+      },
+      async () => {
+        const errors = captureConsole("error");
+        const warnings = captureConsole("warn");
+        globalThis.fetch = async () => {
+          throw new Error("should not fetch");
+        };
+        try {
+          const response = await POST(
+            new Request("https://www.growthsparkco.com/api/lead", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(sampleLead()),
+            }),
+          );
+          assert.equal(response.status, 502);
+          const body = (await response.json()) as { success: boolean; errors?: { form?: string } };
+          assert.equal(body.success, false);
+          assert.match(body.errors?.form ?? "", /could not submit your request right now/i);
+          assert.match(JSON.stringify(errors.calls), /Missing ZOHO_CRM_FUNCTION_EXECUTE_URL/);
+          assert.match(JSON.stringify(warnings.calls), /RESEND_API_KEY is not set/);
+        } finally {
+          errors.restore();
+          warnings.restore();
         }
       },
     );
