@@ -2,7 +2,7 @@ import { resolveLeadSource, sendLeadNotification, type LeadEmailContext, type Le
 import { validateLeadForm, type LeadFormData } from "@/lib/validation";
 import { submitLeadToZoho } from "@/lib/zoho";
 
-const ZOHO_FAILURE_MESSAGE =
+const SUBMISSION_FAILURE_MESSAGE =
   "We could not submit your request right now. Please try again or contact us directly.";
 
 const SUCCESS_MESSAGE =
@@ -52,9 +52,12 @@ function settle<T>(start: () => Promise<T> | T): Promise<Settled<T>> {
 }
 
 /**
- * Push a validated lead to Zoho and email the funding team.
+ * Push a validated lead to Zoho and email the funding team in parallel.
  * Either failure is independent: a rejected email still waits for Zoho, and a
- * rejected Zoho push still sends the email. The HTTP result follows Zoho only.
+ * rejected Zoho push still sends the email. The visitor gets the thank-you
+ * response when Zoho accepts the lead or the notification email is sent.
+ * A skipped email does not count as a capture. The error response is returned
+ * only when neither path captures the lead.
  */
 export async function deliverSubmittedLead(
   data: LeadFormData,
@@ -68,8 +71,6 @@ export async function deliverSubmittedLead(
   let zohoOk = false;
   if (zohoSettled.status === "fulfilled") {
     zohoOk = zohoSettled.value.ok;
-  } else {
-    console.error("[Lead] Zoho submission threw", zohoSettled.reason);
   }
 
   let emailOk = false;
@@ -81,20 +82,34 @@ export async function deliverSubmittedLead(
     console.error("[Lead email] Notification threw", emailSettled.reason);
   }
 
+  const emailCaptured = emailOk && !emailSkipped;
+
   if (!zohoOk) {
+    const emailNote = emailCaptured ? "; the notification email was sent" : "";
+    if (zohoSettled.status === "rejected") {
+      console.error(`[Lead] Zoho submission threw${emailNote}`, zohoSettled.reason);
+    } else {
+      console.error(
+        `[Lead] Zoho submission failed${emailNote}`,
+        zohoSettled.value.error ?? "CRM submission failed.",
+      );
+    }
+  }
+
+  if (zohoOk || emailCaptured) {
     return {
-      httpStatus: 502,
-      body: { success: false, errors: { form: ZOHO_FAILURE_MESSAGE } },
-      zohoOk: false,
+      httpStatus: 200,
+      body: { success: true, message: SUCCESS_MESSAGE },
+      zohoOk,
       emailOk,
       emailSkipped,
     };
   }
 
   return {
-    httpStatus: 200,
-    body: { success: true, message: SUCCESS_MESSAGE },
-    zohoOk: true,
+    httpStatus: 502,
+    body: { success: false, errors: { form: SUBMISSION_FAILURE_MESSAGE } },
+    zohoOk: false,
     emailOk,
     emailSkipped,
   };

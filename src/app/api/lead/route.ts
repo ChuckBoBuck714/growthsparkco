@@ -5,11 +5,13 @@ import type { LeadFormData } from "@/lib/validation";
 /**
  * Lead submission endpoint.
  *
- * Validates the form, pushes the lead to Zoho CRM function `twl_campaign`,
- * and emails the funding team. The email is best-effort: a mail failure does
- * not change the response, and a Zoho failure still attempts the email.
+ * Validates the form, pushes the lead to the Zoho CRM function execute URL,
+ * and emails the funding team. Both run in parallel. The visitor gets the
+ * thank-you response when either the CRM push or the notification email
+ * succeeds. The route returns an error only when the lead is not captured
+ * by either. Validation errors are unchanged.
  *
- * Requires ZOHO_CRM_FUNCTION_EXECUTE_URL. Email uses RESEND_API_KEY,
+ * Zoho uses ZOHO_CRM_FUNCTION_EXECUTE_URL. Email uses RESEND_API_KEY,
  * LEAD_EMAIL_FROM, and LEAD_NOTIFY_TO (see .env.example).
  */
 export async function POST(request: Request) {

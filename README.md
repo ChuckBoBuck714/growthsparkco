@@ -33,27 +33,27 @@ Open [http://localhost:3000](http://localhost:3000).
 
 ## Lead Form API
 
-`POST /api/lead` — validates submissions, forwards leads to Zoho CRM function `twl_campaign`, and emails a notification. Zoho and email run independently: a mail failure still returns success when Zoho accepts the lead, and a Zoho failure still attempts the email. An invalid form does not call either.
+`POST /api/lead` — validates submissions, forwards leads to the Zoho CRM function execute URL, and emails a notification. Zoho and email run in parallel. The visitor sees the thank-you response when either Zoho or the notification email accepts the lead. The API returns an error only when both fail, or when the lead is not captured at all (Zoho rejects it and the email is skipped or fails). An invalid form does not call either and still returns 400.
 
 ### Environment variables
 
 Copy `.env.example` to `.env.local`. Set the same variables in Vercel for production.
 
 ```bash
-ZOHO_CRM_FUNCTION_EXECUTE_URL=https://www.zohoapis.com/crm/v7/functions/twl_campaign/actions/execute?auth_type=apikey&zapikey=YOUR_KEY
+ZOHO_CRM_FUNCTION_EXECUTE_URL=<the Zoho CRM function execute URL>
 RESEND_API_KEY=re_xxxxxxxx
 # Optional. Defaults shown in .env.example.
 LEAD_EMAIL_FROM=Growth Spark Co. Leads <leads@growthsparkco.com>
 LEAD_NOTIFY_TO=cs@growthsparkco.com
 ```
 
-Use the REST API URL from Zoho CRM → **Setup** → **Developer Space** → **Functions** → `twl_campaign` → **REST API**.
+Use the REST API execute URL from Zoho CRM → **Setup** → **Developer Space** → **Functions** → this site's function → **REST API**. Set that value as `ZOHO_CRM_FUNCTION_EXECUTE_URL`. Do not point it at a function from a different campaign.
 
 Field mapping is in `src/lib/zoho.ts`. If your Deluge function expects different argument names, update `buildZohoLeadArguments()` to match.
 
 There is no other email provider in this repo. Notifications use [Resend](https://resend.com). `RESEND_API_KEY` is required to send. If it is missing, the API logs a warning and skips the email. `LEAD_EMAIL_FROM` defaults to `Growth Spark Co. Leads <leads@growthsparkco.com>`. `LEAD_NOTIFY_TO` defaults to `cs@growthsparkco.com` and accepts a comma-separated list.
 
-The from-address domain has to be verified in Resend (Domains → add `growthsparkco.com`, then the DNS records Resend shows: DKIM, SPF via TXT and MX or the newer CNAME records). Copy those records exactly. Until the domain is verified, Resend rejects mail from `@growthsparkco.com`; the form and the Zoho push still succeed. Reply-To is the applicant's email.
+The from-address domain has to be verified in Resend (Domains → add `growthsparkco.com`, then the DNS records Resend shows: DKIM, SPF via TXT and MX or the newer CNAME records). Copy those records exactly. Until the domain is verified, Resend rejects mail from `@growthsparkco.com`. The form still returns success when Zoho accepts the lead. Reply-To is the applicant's email.
 
 ## Legal Pages
 
