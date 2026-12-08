@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "tsx --test src/lib/lead-email.test.ts"
+    "test": "tsx --test src/lib/lead-email.test.ts src/lib/zoho.test.ts"
   },
   "dependencies": {
     "next": "^15.3.3",

@@ -97,11 +97,156 @@ export function buildZohoLeadArguments(data: LeadFormData): Record<string, strin
   };
 }
 
-type ZohoExecuteResponse = {
-  code?: string;
-  message?: string;
-  details?: unknown;
-};
+const ZOHO_LOG_LIMIT = 1024;
+const ERROR_TOKENS = new Set(["error", "failure", "failed"]);
+
+function isErrorToken(value: unknown): boolean {
+  return typeof value === "string" && ERROR_TOKENS.has(value.trim().toLowerCase());
+}
+
+function isPresentErrorValue(value: unknown): boolean {
+  if (value == null || value === false || value === 0) return false;
+  if (typeof value === "string") return value.trim().length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object") return Object.keys(value).length > 0;
+  return true;
+}
+
+function unwrapJson(value: unknown): unknown {
+  let current = value;
+  for (let i = 0; i < 2; i += 1) {
+    if (typeof current !== "string") return current;
+    const trimmed = current.trim();
+    if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return trimmed;
+    try {
+      current = JSON.parse(trimmed) as unknown;
+    } catch {
+      return trimmed;
+    }
+  }
+  return current;
+}
+
+function bodySignalsError(value: unknown, depth = 0): boolean {
+  if (depth > 3) return false;
+  const parsed = unwrapJson(value);
+  if (isErrorToken(parsed)) return true;
+  if (parsed == null || typeof parsed !== "object") return false;
+
+  if (Array.isArray(parsed)) {
+    return parsed.some((item) => bodySignalsError(item, depth + 1));
+  }
+
+  const record = parsed as Record<string, unknown>;
+  if (isErrorToken(record.code) || isErrorToken(record.status)) return true;
+  if ("error" in record && isPresentErrorValue(record.error)) return true;
+  if ("errors" in record && isPresentErrorValue(record.errors)) return true;
+
+  const details = record.details;
+  if (details && typeof details === "object" && !Array.isArray(details)) {
+    const output = (details as Record<string, unknown>).output;
+    if (output != null && output !== "" && bodySignalsError(output, depth + 1)) return true;
+  }
+
+  if (record.data != null && bodySignalsError(record.data, depth + 1)) return true;
+  return false;
+}
+
+/**
+ * HTTP 2xx is success unless the body clearly reports an error.
+ * crmAPIResponse returns the function's own body, so a 200 with no top-level
+ * `code` is success. An error is `code` or `status` of error, failure, or
+ * failed; a present `error` or `errors` value; or `details.output` / `data`
+ * that parses to one of those. Non-2xx responses and network errors are failures.
+ */
+function zohoExecuteSucceeded(status: number, rawText: string): boolean {
+  if (status < 200 || status >= 300) return false;
+  if (!rawText.trim()) return true;
+  return !bodySignalsError(rawText);
+}
+
+function failureMessage(rawText: string): string {
+  return messageFrom(rawText) ?? "CRM submission failed.";
+}
+
+function ownErrorMessage(record: Record<string, unknown>): string | undefined {
+  const signaled =
+    isErrorToken(record.code) ||
+    isErrorToken(record.status) ||
+    ("error" in record && isPresentErrorValue(record.error)) ||
+    ("errors" in record && isPresentErrorValue(record.errors));
+  if (!signaled) return undefined;
+  if (typeof record.message === "string" && record.message.trim()) return record.message.trim();
+  if (typeof record.error === "string" && record.error.trim()) return record.error.trim();
+  return undefined;
+}
+
+function messageFrom(value: unknown, depth = 0): string | undefined {
+  if (depth > 3) return undefined;
+  const parsed = unwrapJson(value);
+  if (parsed == null || typeof parsed !== "object") return undefined;
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      const message = messageFrom(item, depth + 1);
+      if (message) return message;
+    }
+    return undefined;
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const own = ownErrorMessage(record);
+  if (own) return own;
+
+  const details = record.details;
+  if (details && typeof details === "object" && !Array.isArray(details)) {
+    const output = (details as Record<string, unknown>).output;
+    if (output != null && output !== "") {
+      const message = messageFrom(output, depth + 1);
+      if (message) return message;
+    }
+  }
+
+  if (record.data != null) return messageFrom(record.data, depth + 1);
+  return undefined;
+}
+
+/** Drop the execute URL, its query string, and values that look like secrets. Keep about 1 KB. */
+function sanitizeZohoLog(text: string, secretUrl: string): string {
+  let out = text;
+  if (secretUrl) {
+    out = out.split(secretUrl).join("[redacted-url]");
+    try {
+      const url = new URL(secretUrl);
+      const zapikey = url.searchParams.get("zapikey");
+      if (zapikey && zapikey.length >= 8) out = out.split(zapikey).join("[redacted]");
+      if (url.search) out = out.split(url.search).join("?[redacted]");
+    } catch {
+      // The env value is still removed by the full-string replacement above.
+    }
+  }
+
+  out = out.replace(/https?:\/\/[^\s"'<>\\]+/gi, (match) => {
+    const query = match.indexOf("?");
+    return query === -1 ? match : `${match.slice(0, query)}?[redacted]`;
+  });
+  out = out.replace(
+    /\b(zapikey|api[_-]?key|access[_-]?token|refresh[_-]?token|auth_type|secret|token|authorization|bearer)\b(\s*[=:]\s*)(["']?)[^\s"'&,}]+/gi,
+    (_match, name: string, separator: string, quote: string) => `${name}${separator}${quote}[redacted]`,
+  );
+  out = out.replace(/\bBearer\s+\S+/gi, "Bearer [redacted]");
+  out = out.replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[redacted]");
+
+  if (out.length > ZOHO_LOG_LIMIT) return `${out.slice(0, ZOHO_LOG_LIMIT)}…`;
+  return out;
+}
+
+function errorText(err: unknown): string {
+  if (err instanceof Error) {
+    const cause = err.cause instanceof Error ? `\n${err.cause.message}` : "";
+    return `${err.message}${cause}\n${err.stack ?? ""}`;
+  }
+  return String(err);
+}
 
 /**
  * POST lead data to the Zoho CRM function execute URL.
@@ -131,27 +276,16 @@ export async function submitLeadToZoho(data: LeadFormData): Promise<{
     });
 
     const rawText = await response.text();
-    let parsed: ZohoExecuteResponse = {};
-
-    try {
-      parsed = rawText ? (JSON.parse(rawText) as ZohoExecuteResponse) : {};
-    } catch {
-      console.error("[Zoho] Non-JSON response", { status: response.status, rawText: rawText.slice(0, 500) });
-      return { ok: false, error: "Unexpected CRM response." };
+    const body = sanitizeZohoLog(rawText, executeUrl);
+    if (zohoExecuteSucceeded(response.status, rawText)) {
+      console.info("[Zoho] Execute succeeded", { status: response.status, body });
+      return { ok: true };
     }
 
-    if (!response.ok || parsed.code !== "success") {
-      console.error("[Zoho] Execute failed", {
-        status: response.status,
-        code: parsed.code,
-        message: parsed.message,
-      });
-      return { ok: false, error: parsed.message ?? "CRM submission failed." };
-    }
-
-    return { ok: true };
+    console.error("[Zoho] Execute failed", { status: response.status, body });
+    return { ok: false, error: failureMessage(rawText) };
   } catch (err) {
-    console.error("[Zoho] Request error", err);
+    console.error("[Zoho] Request error", sanitizeZohoLog(errorText(err), executeUrl));
     return { ok: false, error: "Unable to reach CRM." };
   }
 }
