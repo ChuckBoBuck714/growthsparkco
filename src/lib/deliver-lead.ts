@@ -1,3 +1,4 @@
+import { humanCheckFailure, type HumanCheckInput } from "@/lib/human-check";
 import { resolveLeadSource, sendLeadNotification, type LeadEmailContext, type LeadEmailSendStatus } from "@/lib/lead-email";
 import { validateLeadForm, type LeadFormData } from "@/lib/validation";
 import { submitLeadToZoho } from "@/lib/zoho";
@@ -119,10 +120,24 @@ export async function deliverSubmittedLead(
  * Validate a lead, then deliver it. Invalid forms do not call Zoho or send mail.
  */
 export async function handleLeadSubmission(
-  body: LeadFormData,
+  body: LeadFormData & HumanCheckInput,
   request: { headers: { get(name: string): string | null } },
   deps?: LeadDeliveryDeps,
 ): Promise<LeadDeliveryResult> {
+  const human = humanCheckFailure(body);
+  if (human) {
+    if (human.reason === "honeypot") {
+      console.warn("[Lead] Rejected a submission that filled the hidden field.");
+    }
+    return {
+      httpStatus: 400,
+      body: { success: false, errors: { form: human.message } },
+      zohoOk: false,
+      emailOk: false,
+      emailSkipped: false,
+    };
+  }
+
   const errors = validateLeadForm(body);
   if (Object.keys(errors).length > 0) {
     return {

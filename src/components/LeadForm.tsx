@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { HumanHoldDialog } from "@/components/HumanHoldDialog";
 import {
   CONSENT_TEXT,
   FUNDING_AMOUNT_OPTIONS,
@@ -56,6 +57,8 @@ export function LeadForm({ id = "request-review", className = "", defaultUseOfFu
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  const [honeypot, setHoneypot] = useState("");
   const nextPositionId = useRef(2);
   const positionToFocus = useRef<string | null>(null);
 
@@ -139,14 +142,20 @@ export function LeadForm({ id = "request-review", className = "", defaultUseOfFu
     clearError(field);
   };
 
-  const handleSubmit = async (e: FormEvent) => {
+  const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const validationErrors = validateLeadForm(form);
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
+      setVerifyOpen(false);
       return;
     }
 
+    setErrors({});
+    setVerifyOpen(true);
+  };
+
+  const sendVerifiedLead = async (heldMs: number) => {
     setSubmitting(true);
     setErrors({});
 
@@ -154,21 +163,30 @@ export function LeadForm({ id = "request-review", className = "", defaultUseOfFu
       const res = await fetch("/api/lead", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, source: pathname || "/" }),
+        body: JSON.stringify({
+          ...form,
+          source: pathname || "/",
+          humanHoldMs: heldMs,
+          gs_hp: honeypot,
+        }),
       });
 
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         if (data.errors) setErrors(data.errors);
         else setErrors({ form: "Something went wrong. Please try again." });
+        setVerifyOpen(false);
         return;
       }
 
+      setVerifyOpen(false);
       setSuccess(true);
+      setHoneypot("");
       nextPositionId.current = 2;
       setForm(createFormState(defaultUseOfFunds));
     } catch {
       setErrors({ form: "Unable to submit. Please check your connection and try again." });
+      setVerifyOpen(false);
     } finally {
       setSubmitting(false);
     }
@@ -217,7 +235,23 @@ export function LeadForm({ id = "request-review", className = "", defaultUseOfFu
         available options.
       </p>
 
-      <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
+      <form onSubmit={handleSubmit} className="relative mt-6 space-y-4" noValidate>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute h-px w-px overflow-hidden"
+          style={{ clipPath: "inset(50%)" }}
+        >
+          <label htmlFor={`${id}-gs-hp`}>Leave this field blank</label>
+          <input
+            id={`${id}-gs-hp`}
+            name="gs_hp"
+            type="text"
+            tabIndex={-1}
+            autoComplete="off"
+            value={honeypot}
+            onChange={(e) => setHoneypot(e.target.value)}
+          />
+        </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <label htmlFor="firstName" className={labelClass}>
@@ -661,6 +695,17 @@ export function LeadForm({ id = "request-review", className = "", defaultUseOfFu
           {submitting ? "Submitting..." : "Submit for Review"}
         </button>
       </form>
+      <HumanHoldDialog
+        open={verifyOpen}
+        formId={id}
+        submitting={submitting}
+        onCancel={() => {
+          if (!submitting) setVerifyOpen(false);
+        }}
+        onComplete={(heldMs) => {
+          void sendVerifiedLead(heldMs);
+        }}
+      />
     </div>
   );
 }

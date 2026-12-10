@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { POST } from "@/app/api/lead/route";
 import { deliverSubmittedLead, handleLeadSubmission } from "@/lib/deliver-lead";
+import { HUMAN_HOLD_MS } from "@/lib/human-check";
 import {
   DEFAULT_LEAD_EMAIL_FROM,
   DEFAULT_LEAD_NOTIFY_TO,
@@ -94,6 +95,10 @@ function sampleLead(overrides: Partial<LeadFormData> = {}): LeadFormData {
     source: "/equipment-financing",
     ...overrides,
   };
+}
+
+function verifiedLead(overrides: Partial<LeadFormData> = {}) {
+  return { ...sampleLead(overrides), humanHoldMs: HUMAN_HOLD_MS, gs_hp: "" };
 }
 
 const context = { submittedAt, source: "/equipment-financing" };
@@ -558,7 +563,7 @@ describe("Zoho and email independence", () => {
 
   it("does not email or call Zoho when validation fails", async () => {
     let called = false;
-    const result = await handleLeadSubmission(sampleLead({ email: "not-an-email" }), { headers: headers() }, {
+    const result = await handleLeadSubmission(verifiedLead({ email: "not-an-email" }), { headers: headers() }, {
       submitToZoho: async () => {
         called = true;
         return { ok: true };
@@ -576,7 +581,7 @@ describe("Zoho and email independence", () => {
   it("passes the submitted page into the email", async () => {
     let source = "";
     await handleLeadSubmission(
-      sampleLead({ source: "https://www.growthsparkco.com/business-cash-flow" }),
+      verifiedLead({ source: "https://www.growthsparkco.com/business-cash-flow" }),
       { headers: headers("https://www.growthsparkco.com/contact") },
       {
         submitToZoho: async () => ({ ok: true }),
@@ -630,7 +635,7 @@ describe("POST /api/lead", () => {
               "content-type": "application/json",
               referer: "https://www.growthsparkco.com/equipment-financing",
             },
-            body: JSON.stringify(sampleLead()),
+            body: JSON.stringify(verifiedLead()),
           });
 
         const success = await POST(request());
@@ -696,7 +701,7 @@ describe("POST /api/lead", () => {
             new Request("https://www.growthsparkco.com/api/lead", {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify(sampleLead()),
+              body: JSON.stringify(verifiedLead()),
             }),
           );
           assert.equal(response.status, 200);
@@ -734,7 +739,7 @@ describe("POST /api/lead", () => {
             new Request("https://www.growthsparkco.com/api/lead", {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify(sampleLead()),
+              body: JSON.stringify(verifiedLead()),
             }),
           );
           assert.equal(response.status, 200);
@@ -769,7 +774,7 @@ describe("POST /api/lead", () => {
             new Request("https://www.growthsparkco.com/api/lead", {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify(sampleLead()),
+              body: JSON.stringify(verifiedLead()),
             }),
           );
           assert.equal(response.status, 502);
@@ -786,6 +791,50 @@ describe("POST /api/lead", () => {
     );
   });
 
+  it("rejects a missing hold before Zoho or email", async () => {
+    let called = false;
+    globalThis.fetch = async () => {
+      called = true;
+      throw new Error("should not fetch");
+    };
+    const response = await POST(
+      new Request("https://www.growthsparkco.com/api/lead", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(sampleLead()),
+      }),
+    );
+    assert.equal(response.status, 400);
+    assert.equal(called, false);
+    const body = (await response.json()) as { errors?: { form?: string } };
+    assert.match(body.errors?.form ?? "", /Press and hold/);
+  });
+
+  it("rejects a filled honeypot before Zoho or email", async () => {
+    let called = false;
+    const warnings = captureConsole("warn");
+    globalThis.fetch = async () => {
+      called = true;
+      throw new Error("should not fetch");
+    };
+    try {
+      const response = await POST(
+        new Request("https://www.growthsparkco.com/api/lead", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...verifiedLead(), gs_hp: "https://spam.example" }),
+        }),
+      );
+      assert.equal(response.status, 400);
+      assert.equal(called, false);
+      const body = (await response.json()) as { errors?: { form?: string } };
+      assert.match(body.errors?.form ?? "", /could not verify/i);
+      assert.match(JSON.stringify(warnings.calls), /hidden field/);
+    } finally {
+      warnings.restore();
+    }
+  });
+
   it("rejects an invalid form before Zoho or email", async () => {
     let called = false;
     globalThis.fetch = async () => {
@@ -796,7 +845,7 @@ describe("POST /api/lead", () => {
       new Request("https://www.growthsparkco.com/api/lead", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(sampleLead({ firstName: "  " })),
+        body: JSON.stringify(verifiedLead({ firstName: "  " })),
       }),
     );
     assert.equal(response.status, 400);

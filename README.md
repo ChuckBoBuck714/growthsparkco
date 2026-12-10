@@ -35,6 +35,8 @@ Open [http://localhost:3000](http://localhost:3000).
 
 `POST /api/lead` — validates submissions, forwards leads to the Zoho CRM function execute URL, and emails a notification. Zoho and email run in parallel. The visitor sees the thank-you response when either Zoho or the notification email accepts the lead. The API returns an error only when both fail, or when the lead is not captured at all (Zoho rejects it and the email is skipped or fails). An invalid form does not call either and still returns 400.
 
+Before the request is sent, the form asks the visitor to press and hold a button for 2 seconds. The JSON body includes `humanHoldMs`. A missing or too-short hold is rejected with 400 and is not sent to Zoho or email. A hidden `gs_hp` field must be empty; a filled value is rejected the same way. A normal submission that includes the hold is unchanged.
+
 ### Environment variables
 
 Copy `.env.example` to `.env.local`. Set the same variables in Vercel for production.
