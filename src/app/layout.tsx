@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
+import { FocusLeadForm } from "@/components/FocusLeadForm";
 import { Footer } from "@/components/Footer";
 import { JsonLd } from "@/components/JsonLd";
 import { LightningBackground } from "@/components/LightningBackground";
@@ -44,6 +45,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={inter.variable}>
       <body className="relative min-h-screen flex flex-col antialiased">
+        <FocusLeadForm />
         <JsonLd data={organizationJsonLd()} />
         <LightningBackground />
         <div className="relative z-0 flex min-h-screen flex-col">
